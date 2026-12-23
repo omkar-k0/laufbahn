@@ -860,7 +860,9 @@ export class Tracker {
 
   // Discovery marks when we learned of a role, not when an application happened. Order all substantive history
   // first so backfilled receipts cannot reopen rejections. An unreconciled found card needs an actionable conflict.
-  private projection(ev: EventInput, ts: string, { externalRecord = false }: { externalRecord?: boolean } = {}): { project: boolean; conflict?: string } {
+  // stampedNow: ts is this write's own receipt time, not a time the source reported. An event already stored at the same
+  // millisecond was written before it, so the tie says nothing about which came last.
+  private projection(ev: EventInput, ts: string, { externalRecord = false, stampedNow = false }: { externalRecord?: boolean; stampedNow?: boolean } = {}): { project: boolean; conflict?: string } {
     if (!ev.status) return { project: false };
     const role = this.mustRole(ev.role_id);
     const events = substantiveStatusEvents(this.groupStatusEvents(this.roleGroupIds(role.id)));
@@ -870,7 +872,7 @@ export class Tracker {
     const from = role.status || 'found';
     const unreconciled = () => ({ project: false, conflict: `Role ${role.id} is still found but its substantive history disagrees with ${label}. It was recorded as evidence only. Reconcile the role with the user before recording a state correction.` });
     if (latest && at < statusInstant(latest.ts)) return from === 'found' ? unreconciled() : { project: false };
-    if (latest && at === statusInstant(latest.ts)) {
+    if (latest && at === statusInstant(latest.ts) && !stampedNow) {
       if (latest.status === ev.status && (latest.outcome ?? null) === (ev.outcome ?? null)) return from === 'found' && ev.status !== 'found' ? unreconciled() : { project: false };
       return { project: false, conflict: `The role already has ${stateLabel(latest)} at the same time (${ts}), so ${label} was recorded as evidence only and the status stays ${role.status}. Decide which came last, then settle it with transition or record.` };
     }
@@ -1387,7 +1389,7 @@ export class Tracker {
     this.insertEvent({ role_id: role.id, category: 'interview_changed', actor: 'pipeline', reason: `Interview ${id} (${after.stage}) ${describeInterviewChange(before, after)}`, evidence, run_id, ts, received_at });
     if (after.state === 'cancelled' || role.status === 'interviewing') return;
     const ev: EventInput = { role_id: role.id, status: 'interviewing', actor: 'employer', reason: `Interview: ${after.stage}`, evidence: after.link || after.notes || null, run_id };
-    if (this.projection(ev, ts).project) this.insertEvent({ ...ev, ts, received_at });
+    if (this.projection(ev, ts, { stampedNow: ts === received_at }).project) this.insertEvent({ ...ev, ts, received_at });
   }
 
   // before_json and after_json hold the interview's fields and the calendar key it is found by.

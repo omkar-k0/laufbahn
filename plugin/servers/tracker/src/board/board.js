@@ -283,6 +283,7 @@ async function refresh() {
     const key = JSON.stringify(next);
     if (!view || key !== lastKey) {
       const previous = view;
+      const first = !view;
       view = next;
       try {
         index();
@@ -292,8 +293,11 @@ async function refresh() {
         throw err;
       }
       lastKey = key;
+      // Whichever refresh draws the board first opens the role named in the link: a focus event can start a second one
+      // that supersedes the first, so the first's caller must not be the one to do it.
+      if (first && state.role != null) openRole(state.role, null);
       // The open role may have changed too; leave it alone while the user is typing in it.
-      if (state.role != null && !drawerEl.hidden && !drawerDirty()) loadRole(state.role, { quiet: true });
+      else if (state.role != null && !drawerEl.hidden && !drawerDirty()) loadRole(state.role, { quiet: true });
     }
     if (statusIsError) say('');
   } catch (err) {
@@ -1383,9 +1387,7 @@ writeHash();
 if (!token) {
   say('This link has no token. Run /laufbahn:board in Claude for a fresh link.', { error: true });
 } else {
-  refresh().then(() => {
-    if (view && state.role != null) openRole(state.role, null);
-  });
+  refresh();
   setInterval(refresh, 30_000);
   window.addEventListener('focus', refresh);
   document.addEventListener('visibilitychange', refresh);
