@@ -37,31 +37,42 @@ export function dumpDom(chrome: Chrome, url: string, timeoutMs: number, { profil
     // Chrome's own sandbox can't start as root or inside another sandbox, and these tests load only local pages.
     const noSandbox = process.env.CI || process.getuid?.() === 0 ? ['--no-sandbox'] : [];
     const args = [...(chrome.shell ? [] : ['--headless=new']), ...noSandbox, '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${join(profileDir, `profile-${Math.random().toString(36).slice(2)}`)}`, ...extraArgs, '--dump-dom', url];
-    const p = spawn(chrome.path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Own process group: Chrome's helper processes outlive the main one and keep writing into the profile directory,
+    // which fails the test file's cleanup with ENOTEMPTY. Killing the group stops them all.
+    const p = spawn(chrome.path, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const killGroup = () => {
+      try {
+        if (p.pid) process.kill(-p.pid, 'SIGKILL');
+      } catch {
+        // the group is already gone
+      }
+    };
     let buf = '';
     let err = '';
-    const timer = setTimeout(() => {
-      p.kill('SIGKILL');
-      reject(new Error(`Chrome timed out after ${timeoutMs}ms; stderr: ${err.slice(-500) || '(none)'}`));
-    }, timeoutMs);
+    let outcome: (() => void) | undefined;
+    // Settle only once the main process has exited, so nothing is still writing when the caller removes the profile.
+    const finish = (settle: () => void) => {
+      if (outcome) return;
+      outcome = settle;
+      clearTimeout(timer);
+      killGroup();
+    };
+    const timer = setTimeout(() => finish(() => reject(new Error(`Chrome timed out after ${timeoutMs}ms; stderr: ${err.slice(-500) || '(none)'}`))), timeoutMs);
     p.stderr.on('data', (d: Buffer) => {
       err += d;
     });
     p.stdout.on('data', (d: Buffer) => {
       buf += d;
-      if (buf.includes('</html>')) {
-        clearTimeout(timer);
-        p.kill('SIGKILL');
-        resolve(buf);
-      }
+      if (buf.includes('</html>')) finish(() => resolve(buf));
     });
+    // No process started, so there is nothing to wait for.
     p.on('error', (e) => {
       clearTimeout(timer);
       reject(e);
     });
     p.on('exit', () => {
-      clearTimeout(timer);
-      resolve(buf);
+      finish(() => resolve(buf));
+      outcome?.();
     });
   });
 }
