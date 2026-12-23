@@ -4,7 +4,8 @@
 // Chrome skips in seconds instead of timing out test by test. CI does not probe: a slow runner must fail loudly.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -19,10 +20,26 @@ after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDela
 // One probe decides for the whole file (see ../chrome.ts, shared with guard.test.ts).
 const { chrome, skip: SKIP } = await pickChrome(dir);
 
-async function boardPage(setup?: (s: ReturnType<typeof seededRich>) => void) {
+const BOARD_JS = new URL('../../plugin/servers/tracker/src/board/board.js', import.meta.url);
+
+// refocus: the page gets a window focus event as soon as its script has run, the way a browser focuses a freshly opened
+// tab. That starts a second refresh while the first is still in flight.
+async function boardPage(setup?: (s: ReturnType<typeof seededRich>) => void, { refocus = false } = {}) {
   const s = seededRich();
   setup?.(s);
   const server = createBoardServer({ tracker: s.t, token: TOKEN, idleMs: 120_000, onIdle: () => {} });
+  if (refocus) {
+    const handlers = server.listeners('request') as ((req: IncomingMessage, res: ServerResponse) => void)[];
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      if (req.url !== '/board.js') {
+        for (const h of handlers) h(req, res);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`${readFileSync(BOARD_JS, 'utf8')}\nwindow.dispatchEvent(new Event('focus'));\n`);
+    });
+  }
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()));
   const addr = server.address();
   assert.ok(addr && typeof addr === 'object');
@@ -115,6 +132,16 @@ test('scraped text is shown as text: names, titles, notes and sources never beco
       assert.match(dom, /&lt;img src=x onerror=/, `the text itself is there (${hash})`);
     }
     assert.match(await b.dom(`role=${b.hostile}`), /&lt;img src=x onerror=alert\(2\)&gt; note/, 'a note is text in the timeline');
+  } finally {
+    await b.close();
+  }
+});
+
+test('a link to a role opens its drawer even when a second refresh starts before the first answers', { skip: SKIP, timeout: 60_000 }, async () => {
+  const b = await boardPage(undefined, { refocus: true });
+  try {
+    const dom = await b.dom(`role=${b.interviewing}`);
+    assert.match(dom.slice(dom.indexOf('<aside id="drawer"')), /<h2 [^>]*id="drawer-title"[^>]*>Adventure Works<\/h2>/);
   } finally {
     await b.close();
   }

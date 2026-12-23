@@ -530,6 +530,19 @@ for (const keyed of [true, false]) {
   });
 }
 
+// An applied role and an interview recorded in the same millisecond (a fast machine) left the role at applied: the
+// tie between the two receipt times was read as two conflicting decisions.
+test('an interview recorded in the same millisecond as the application still moves the role to interviewing', (ctx) => {
+  const t = fresh(ctx);
+  ctx.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-01T09:00:00.000Z') });
+  const { role } = t.upsertRole({ company: 'Acme', title: 'Engineer' });
+  t.transition({ role_id: role.id, to: 'verified', reason: 'Checked ATS', evidence: 'https://jobs.example.com/x: "Remote"', location_line: 'Remote', location_type: 'remote' });
+  t.transition({ role_id: role.id, to: 'scored', reason: 'Fits', score: 8 });
+  t.record({ role_id: role.id, status: 'applied', actor: 'user', reason: 'Applied', evidence: 'Received' });
+  t.addInterview({ role_id: role.id, stage: 'Screen' });
+  assert.equal(t.roleDetail({ role_id: role.id }).role.status, 'interviewing');
+});
+
 test('a local edit at the external occurrence time cannot replace the accepted replay baseline', (ctx) => {
   const t = fresh(ctx);
   const roleId = applied(t);
